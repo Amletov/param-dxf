@@ -45,11 +45,13 @@ from param_dxf.conversion import (
 from param_dxf.diagnostics import Diagnostics, log_failure
 from param_dxf.dwg_writer import configure_oda
 from param_dxf.geometry import DEFAULT_GAP
+from param_dxf.label_strokes import UnsupportedStrokeGlyphs, convert_labels_to_strokes
 from param_dxf.naming import DrawingFormat
 from param_dxf.preview import BACKGROUND, LAYER_COLORS, render_preview
 from param_dxf.report import workbook_report
 
 _LOG = logging.getLogger("param_dxf.gui")
+_ARTCAM_LABELS = "Штриховые подписи для ArtCAM"
 _PRODUCTS = {
     "otkos": "Откос",
     "cassette_3": "Кассета (3 стороны)",
@@ -118,15 +120,28 @@ class PreviewView(QGraphicsView):
 class PreviewResult:
     order: PreparedOrder
     vector: Player | None
+    error: str | None = None
 
 
 def _prepare_preview(
-    path: Path, labels: bool, multiply: bool, gap: float
+    path: Path, labels: bool, multiply: bool, gap: float, *, artcam_labels: bool
 ) -> PreviewResult:
     order = prepare_order(path, labels, multiply_qty=multiply, gap=gap)
-    return PreviewResult(
-        order, render_preview(order.drawing.document) if order.drawing else None
-    )
+    if order.drawing is None:
+        return PreviewResult(order, None)
+    document = order.drawing.document
+    if artcam_labels:
+        try:
+            convert_labels_to_strokes(document)
+        except UnsupportedStrokeGlyphs:
+            return PreviewResult(
+                order,
+                None,
+                "В подписях есть символы, которых нет в штриховом шрифте. "
+                f"Снимите галочку «{_ARTCAM_LABELS}» и повторите предпросмотр "
+                "для экспорта с редактируемым текстом.",
+            )
+    return PreviewResult(order, render_preview(document))
 
 
 class _Worker(QThread):
@@ -195,6 +210,15 @@ class MainWindow(QMainWindow):
         options.addWidget(self.multiply)
         options.addStretch()
         form.addRow("Зазор:", options)
+        self.artcam_labels = QCheckBox(_ARTCAM_LABELS)
+        self.artcam_labels.setToolTip(
+            "Сохраняет подписи в DXF как одинарные штрихи. "
+            "Снимите галочку, чтобы сохранить редактируемый текст."
+        )
+        is_dxf = self._drawing_format == "DXF"
+        self.artcam_labels.setChecked(is_dxf)
+        form.addRow(self.artcam_labels)
+        self.artcam_labels.setVisible(is_dxf)
 
         actions = QHBoxLayout()
         self.preview_button = QPushButton("Предпросмотр")
@@ -280,6 +304,7 @@ class MainWindow(QMainWindow):
         self.gap.valueChanged.connect(self._invalidate)
         self.labels.toggled.connect(self._invalidate)
         self.multiply.toggled.connect(self._invalidate)
+        self.artcam_labels.toggled.connect(self._invalidate)
         self.preview_button.clicked.connect(self._prepare)
         self.export_button.clicked.connect(self._export)
         self.fit_button.clicked.connect(self.preview.fit_drawing)
@@ -335,10 +360,13 @@ class MainWindow(QMainWindow):
             self.multiply.isChecked(),
             self.gap.value(),
         )
+        artcam_labels = self._drawing_format == "DXF" and self.artcam_labels.isChecked()
         self._invalidate()
         self._start(
             "Подготовка предпросмотра",
-            lambda: _prepare_preview(path, labels, multiply, gap),
+            lambda: _prepare_preview(
+                path, labels, multiply, gap, artcam_labels=artcam_labels
+            ),
         )
 
     @Slot()
@@ -415,6 +443,9 @@ class MainWindow(QMainWindow):
             order.workbook, drawing_format=self._drawing_format
         ).rsplit("\nTotal:", 1)[0]
         self.report.setPlainText(details)
+        if result.error is not None:
+            self.status.setText(result.error)
+            return
         if order.already_done:
             self.status.setText("Все позиции уже изготовлены. Файлы не создаются.")
             return
@@ -456,6 +487,7 @@ class MainWindow(QMainWindow):
             self.gap,
             self.labels,
             self.multiply,
+            self.artcam_labels,
         ):
             control.setEnabled(idle)
         self.preview_button.setEnabled(idle and bool(self.input_path.text().strip()))

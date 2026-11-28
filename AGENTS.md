@@ -24,6 +24,28 @@ and uses setuptools with sources under `src/param_dxf/`. For a new environment, 
 - Do not fix unrelated existing issues or reformat unrelated files.
 - Report failed or skipped checks. Distinguish existing failures from new ones when verified.
 
+### Versioning and Windows builds
+
+- For user-facing changes, bump `__version__` in `src/param_dxf/__init__.py` once per release
+  before building. Use `MAJOR.MINOR.PATCH`: increment PATCH for fixes and small
+  compatibility changes, MINOR for substantial backward-compatible features, and
+  MAJOR for breaking changes. Reset the lower components when incrementing MINOR
+  or MAJOR. Honor a version explicitly requested by the user. Documentation-only
+  and test-only changes do not need a version bump.
+- For substantial changes to the desktop app, DXF export, or Windows packaging
+  and its dependencies, run the GitHub Actions **Build Windows** workflow after
+  local checks. This includes changes that affect how exported drawings are used
+  in production, such as the ArtCAM label mode.
+- The workflow builds the remote `main` branch. Make sure the intended commit
+  (including the version bump) is on `origin/main` before dispatching. To use the
+  self-hosted `param-dxf-win10` runner, run
+  `gh workflow run build-windows.yml --ref main -f runner=laptop`. If it is
+  unavailable, use `runner=github` unless the user specifically requires the
+  self-hosted runner. See [GUI.md](GUI.md#сборка-zip) for the manual workflow.
+- Check that the run uses the intended commit and uploads
+  `ParamDXF-<version>-windows-x64.zip` inside the `ParamDXF-windows-x64` artifact.
+  Report the run link and outcome, including any failures or skipped checks.
+
 ### Documentation and context
 
 - Use Context7 for library API, configuration, and version-specific questions. Retrieve only relevant documentation.

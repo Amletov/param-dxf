@@ -3,6 +3,7 @@ from ezdxf.enums import TextEntityAlignment
 
 from param_dxf.bend_allowance import NoBendAllowance
 from param_dxf.geometry import label_anchor, translate_profile
+from param_dxf.label_strokes import convert_labels_to_strokes
 from param_dxf.models import Part
 from param_dxf.profile_writer import build_profile_drawing
 from param_dxf.profiles import build_otkos_profile
@@ -50,3 +51,18 @@ def test_otkos_labels_use_translated_geometry(with_labels, number, show_centered
         assert tuple(label.dxf.align_point)[:2] == pytest.approx(
             label_anchor(placed.contour)
         )
+
+    convert_labels_to_strokes(doc)
+    assert not doc.modelspace().query("TEXT")
+    strokes = doc.modelspace().query('LWPOLYLINE[layer=="TEXT"]')
+    assert bool(strokes) is with_labels
+    # Only the centered number is inside the part. The stacked labels are below it.
+    inside = [
+        point for stroke in strokes for point in stroke.get_points("xy") if point[1] > 0
+    ]
+    assert bool(inside) is show_centered
+    if inside:
+        x, y = label_anchor(placed.contour)
+        xs, ys = zip(*inside)
+        assert min(xs) < x < max(xs)
+        assert min(ys) < y < max(ys)

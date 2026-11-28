@@ -1,8 +1,6 @@
 """Render the actual export modelspace as a portable, zoomable preview."""
 
 import logging
-from functools import cache
-from pathlib import Path
 from time import perf_counter
 
 from ezdxf.addons.drawing.config import BackgroundPolicy, Configuration
@@ -11,10 +9,9 @@ from ezdxf.addons.drawing.properties import Properties, RenderContext
 from ezdxf.addons.drawing.recorder import Player, Recorder
 from ezdxf.document import Drawing
 from ezdxf.entities.dxfgfx import DXFGraphic
-from ezdxf.fonts import fonts
-from ezdxf.fonts.font_face import FontFace
 
 from param_dxf.dwg_writer import STROKE_FONTS
+from param_dxf.label_strokes import stroke_font_face
 
 BACKGROUND = "#17212b"
 LAYER_COLORS = {
@@ -33,12 +30,6 @@ def _preview_color(entity: DXFGraphic, properties: Properties) -> None:
     properties.color = LAYER_COLORS.get(entity.dxf.layer.casefold(), "#e4edf6")
 
 
-@cache
-def _preview_stroke_font() -> FontFace:
-    fonts.font_manager.scan_folder(Path(__file__).with_name("_fonts"))
-    return fonts.find_font_face("lc_opengost-ar.lff")
-
-
 def render_preview(document: Drawing) -> Player:
     start = perf_counter()
     _LOG.info("Rendering vector preview")
@@ -54,7 +45,7 @@ def render_preview(document: Drawing) -> Player:
             document.styles.has_entry(style)
             and document.styles.get(style).dxf.font.casefold() == filename.casefold()
         ):
-            context.fonts[style.casefold()] = _preview_stroke_font()
+            context.fonts[style.casefold()] = stroke_font_face()
     frontend = Frontend(context, backend, config)
     frontend.push_property_override_function(_preview_color)
     frontend.draw_layout(document.modelspace())
