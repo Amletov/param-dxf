@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        shell: powershell
+        shell: cmd
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,7 +43,7 @@ jobs:
         run: py -3.13 -m venv .venv
 
       - name: Install dependencies
-        run: .\.venv\Scripts\python.exe -m pip install -e '.[dev,gui,package]'
+        run: .\.venv\Scripts\python.exe -m pip install -e ".[dev,gui,package]"
 
       - name: Run tests
         run: .\.venv\Scripts\python.exe -m pytest -q -rs
