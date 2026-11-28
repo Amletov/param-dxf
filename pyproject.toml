@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "param-dxf"
+dynamic = ["version"]
+description = "Convert one XLSX order workbook to one DWG cutting/bend drawing for standard sheet-metal parts"
+requires-python = ">=3.10"
+dependencies = [
+    "ezdxf>=1.1",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+render = ["matplotlib>=3.7"]
+gui = ["PySide6-Essentials>=6.8,<7", "ezdxf>=1.4"]
+package = ["pyinstaller>=6,<7"]
+dev = ["pytest>=8", "ruff==0.17.6", "pyright==1.1.414"]
+
+[project.scripts]
+param-dxf = "param_dxf.cli:main"
+
+[project.gui-scripts]
+param-dxf-gui = "param_dxf.gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "param_dxf.__version__"}
+
+[tool.setuptools.package-data]
+param_dxf = ["_fonts/*.lff", "_fonts/OFL.txt"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.10"
+typeCheckingMode = "standard"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

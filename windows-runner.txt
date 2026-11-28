@@ -1,0 +1,62 @@
+PARAMDXF — НАСТРОЙКА РАННЕРА НА WINDOWS 10 x64
+
+Для обычной сборки ноутбук подключать не нужно: в GitHub Actions по умолчанию
+выбран раннер GitHub. GitHub рекомендует не подключать персональные раннеры
+к публичным репозиториям: задания исполняются с правами запускающего
+пользователя. Для варианта laptop используй отдельную Windows VM без личных
+файлов и учётных данных; команды ниже выполняй в этой VM. Workflow запускается
+вручную из main. Не добавляй на этот раннер задания из чужих pull request.
+
+1. Установи Git for Windows и Python 3.13 x64 с python.org. В установщике
+   Python включи установку launcher (py). Открой новое обычное окно PowerShell.
+
+git --version
+py -3.13 -c "import struct; print(struct.calcsize('P') * 8)"
+
+   Последняя команда должна вывести 64.
+
+2. Открой в браузере:
+   https://github.com/Amletov/param-dxf/settings/actions/runners/new
+   Выбери Windows и x64. Скопируй из раздела Configure только значение после
+   --token. Токен действует час; не сохраняй его в этом файле.
+
+3. Скопируй весь блок ниже в PowerShell. Он скачает актуальный Windows-раннер
+   из официального релиза GitHub, проверит SHA-256 и попросит ввести токен.
+
+$ErrorActionPreference = 'Stop'
+$runnerDir = Join-Path $HOME 'param-dxf-actions-runner'
+if (Test-Path -LiteralPath $runnerDir) { throw "Runner folder already exists: $runnerDir" }
+New-Item -ItemType Directory -Path $runnerDir | Out-Null
+Set-Location $runnerDir
+$release = Invoke-RestMethod 'https://api.github.com/repos/actions/runner/releases/latest'
+$asset = $release.assets | Where-Object { $_.name -like 'actions-runner-win-x64-*.zip' } | Select-Object -First 1
+if (-not $asset -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Use the Windows x64 download and hash shown on the GitHub runner setup page.' }
+Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $asset.name
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $asset.name).Hash -ne ($asset.digest -replace '^sha256:')) { throw 'Runner ZIP checksum mismatch.' }
+Expand-Archive -LiteralPath $asset.name -DestinationPath $runnerDir
+$token = Read-Host 'Paste the temporary runner registration token'
+try {
+    .\config.cmd --url https://github.com/Amletov/param-dxf --token $token --name param-dxf-win10 --labels param-dxf-win10
+    if ($LASTEXITCODE -ne 0) { throw 'Runner registration failed.' }
+} finally {
+    Remove-Variable token
+}
+
+   Путь рабочей папки оставь по умолчанию (_work). На вопрос об установке
+   службы ответь N. Если регистрация не удалась, после получения нового
+   токена повтори только блок от $token, находясь в папке раннера.
+
+4. Для каждого сеанса сборки выполни:
+
+Set-Location (Join-Path $HOME 'param-dxf-actions-runner')
+.\run.cmd
+
+   В Settings → Actions → Runners статус изменится на Idle. Пока идёт задача,
+   оставь окно открытым и не давай Windows уйти в спящий режим.
+
+5. Открой https://github.com/Amletov/param-dxf/actions
+   Build Windows → Run workflow → Branch: main → runner: laptop → Run workflow.
+   После успеха скачай ParamDXF-windows-x64 в разделе Artifacts. Распакуй
+   скачанный артефакт, затем внутренний ParamDXF-<версия>-windows-x64.zip
+   целиком. Запусти .exe рядом с папкой _internal.
+   После сборки останови раннер через Ctrl+C.

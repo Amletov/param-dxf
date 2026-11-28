@@ -1,0 +1,58 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Windows build machine
+        type: choice
+        default: github
+        options:
+          - github
+          - laptop
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ fromJSON(inputs.runner == 'laptop' && '["self-hosted", "Windows", "X64", "param-dxf-win10"]' || '["windows-2025"]') }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: inputs.runner == 'github'
+        with:
+          python-version: '3.13'
+          architecture: x64
+
+      - name: Create virtual environment (GitHub)
+        if: inputs.runner == 'github'
+        run: python -m venv .venv
+
+      - name: Create virtual environment (laptop)
+        if: inputs.runner == 'laptop'
+        run: py -3.13 -m venv .venv
+
+      - name: Install dependencies
+        run: .\.venv\Scripts\python.exe -m pip install -e '.[dev,gui,package]'
+
+      - name: Run tests
+        run: .\.venv\Scripts\python.exe -m pytest -q -rs
+
+      - name: Build ZIP
+        run: .\.venv\Scripts\python.exe scripts/build_gui.py
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ParamDXF-windows-x64
+          path: dist/ParamDXF-*-windows-x64.zip
+          if-no-files-found: error
