@@ -10,6 +10,7 @@ from ezdxf import units
 from ezdxf.addons import odafc
 from ezdxf.document import Drawing
 from ezdxf.layouts import Modelspace
+from ezdxf.path import make_path
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
@@ -25,7 +26,7 @@ _POTAY = "#0065c2"
 _LEGEND = [
     Line2D([], [], color=_CUT, label="Рез · crop"),
     Line2D([], [], color=_GROOVE, linestyle="--", label="Фрезеровка / гиб · dast"),
-    Line2D([], [], color=_HOLE, marker="o", linestyle="", label="Отверстия Ø5,5"),
+    Line2D([], [], color=_HOLE, marker="o", linestyle="", label="Отверстия · hole"),
     Line2D(
         [], [], color=_POTAY, marker="o", mfc="white", linestyle="", label="Потай Ø10"
     ),
@@ -100,7 +101,7 @@ def render_document(doc: Drawing, dwg: Path) -> tuple[Path, ...]:
         raise ValueError("expected a generated DWG in millimetres")
     space = doc.modelspace()
     contours = [
-        [(float(x), float(y)) for x, y in outline.get_points("xy")]
+        [(point.x, point.y) for point in make_path(outline).flattening(0.02)]
         for outline in space.query('LWPOLYLINE[layer=="crop"]')
     ]
     if not contours:
@@ -115,12 +116,14 @@ def render_document(doc: Drawing, dwg: Path) -> tuple[Path, ...]:
         header = f"АКП · {mark}"
         title = "Развёртка целиком"
     else:
-        header = "АКП · раскладка для нестинга"
+        header = "АКП · общий чертёж"
         title = f"Деталей: {len(contours)}"
 
     overview = dwg.with_name(f"{dwg.stem}_overview.png")
     if single_part:
         size = (7, 11) if height >= width else (12, 7)
+    elif width > 2 * height:
+        size = (16, 5)
     else:
         size = (10, min(19, max(11, 7 * (height / width) ** 0.5)))
     fig = Figure(figsize=size, dpi=180)

@@ -99,19 +99,22 @@ def _check_document(doc, variant="right", *, placed=False):
     assert Counter((e.dxf.layer, e.dxftype()) for e in space) == {
         ("crop", "LWPOLYLINE"): 1,
         ("dast", "LWPOLYLINE"): 1 if variant == "top" else 2,
-        ("dast", "LINE"): 2 if variant == "top" else 1,
-        ("hole", "CIRCLE"): 20 if variant == "top" else 25,
+        ("dast", "LINE"): 3 if variant == "top" else 1,
+        ("hole", "CIRCLE"): 22 if variant == "top" else 23,
         ("text", "MTEXT"): 1,
     }
     (crop,) = space.query('LWPOLYLINE[layer=="crop"]')
     assert crop.closed
-    xs, ys = zip(*ref["crop"])
+    xs, ys, bulges = zip(*ref["crop"])
     dx, dy = (-min(xs), -min(ys)) if placed else (0, 0)
 
     def shift(point):
         return point[0] + dx, point[1] + dy
 
     _assert_points(list(crop.get_points("xy")), list(map(shift, ref["crop"])))
+    assert [bulge for _, _, bulge in crop.get_points("xyb")] == pytest.approx(
+        bulges, abs=1e-8
+    )
     for entity, path in zip(
         space.query('LWPOLYLINE LINE[layer=="dast"]'), ref["dast"], strict=True
     ):
@@ -122,10 +125,12 @@ def _check_document(doc, variant="right", *, placed=False):
             points = [tuple(entity.dxf.start)[:2], tuple(entity.dxf.end)[:2]]
         _assert_points(points, list(map(shift, path)))
     circles = list(space.query('CIRCLE[layer=="hole"]'))
-    assert all(c.dxf.radius == pytest.approx(2.75) for c in circles)
+    assert Counter(c.dxf.radius * 2 for c in circles) == Counter(
+        diameter for _, _, diameter in ref["hole"]
+    )
     _assert_points(
-        [tuple(c.dxf.center)[:2] for c in circles],
-        list(map(shift, ref["hole"])),
+        [(*tuple(c.dxf.center)[:2], c.dxf.radius * 2) for c in circles],
+        [(*shift(hole), hole[2]) for hole in ref["hole"]],
         ordered=False,
     )
     (label,) = space.query('MTEXT[layer=="text"]')
@@ -231,7 +236,7 @@ def test_all_manufactured_is_a_successful_noop(tmp_path, capsys):
     assert "Total: 0 DWG file(s) generated" in report
 
 
-@pytest.mark.parametrize(("variant", "hole_count"), [("left", 25), ("top", 20)])
+@pytest.mark.parametrize(("variant", "hole_count"), [("left", 23), ("top", 22)])
 def test_akp_variants_export_remaining_manufacturing_rows(
     tmp_path, capsys, captured_dwgs, variant, hole_count
 ):
@@ -261,7 +266,7 @@ def test_akp_variants_export_remaining_manufacturing_rows(
 def test_akp_uses_changed_sizes_and_keeps_edge_setbacks():
     changed = dict(_DIMS, А=2300, В=1870, С=322, D=245, Е=235, F=381)
     pattern = build_right_akp(changed)
-    wing_bottom, wing_top = pattern.contour[17:19]
+    wing_bottom, wing_top = pattern.contour[12:14]
     assert wing_top[1] - wing_bottom[1] == 1870
     assert pattern.grooves[1][0][1] == 2300
     assert pattern.grooves[1][0][1] - wing_top[1] == 381
@@ -270,12 +275,18 @@ def test_akp_uses_changed_sizes_and_keeps_edge_setbacks():
     assert wing_top[0] - pattern.grooves[0][2][0] == pytest.approx(235)
     base = build_right_akp(_DIMS)
     assert tuple(
-        p - edge for p, edge in zip(pattern.holes[8], wing_bottom)
+        p - edge for p, edge in zip(pattern.holes[8].center, wing_bottom)
     ) == pytest.approx(
-        tuple(p - edge for p, edge in zip(base.holes[8], base.contour[17]))
+        tuple(p - edge for p, edge in zip(base.holes[8].center, base.contour[12]))
     )
-    assert len(pattern.holes) == 25
-    assert set(pattern.countersinks) <= set(pattern.holes)
+    assert len(pattern.holes) == 23
+    assert all(
+        (hole.center[0] - pattern.grooves[0][2][0], hole.center[1] - wing_top[1])
+        == pytest.approx(
+            (old.center[0] - base.grooves[0][2][0], old.center[1] - base.contour[13][1])
+        )
+        for hole, old in zip(pattern.holes[-2:], base.holes[-2:], strict=True)
+    )
     assert build_right_akp(dict(changed, **{"ВЫСОТА ОКНА": 1700})) == pattern
 
 
@@ -352,7 +363,7 @@ def test_akp_uses_one_part_per_row_and_keeps_gap(tmp_path, capsys, captured_dwgs
     assert Counter(e.dxf.layer for e in space) == {
         "crop": 2,
         "dast": 6,
-        "hole": 50,
+        "hole": 46,
         "text": 2,
     }
     assert [e.plain_text() for e in space.query("MTEXT")] == ["Л2/1.9", "Л2/1.8"]
@@ -385,6 +396,9 @@ def test_akp_moves_cuts_grooves_holes_and_marking_together_without_rotation(
     _assert_points(
         list(outline.get_points("xy")), list(map(translated, original.contour))
     )
+    assert [b for _, _, b in outline.get_points("xyb")] == pytest.approx(
+        [b for _, _, b in original.cut_vertices]
+    )
     for path, groove in zip(
         original.grooves, space.query('LWPOLYLINE LINE[layer=="dast"]'), strict=True
     ):
@@ -394,11 +408,15 @@ def test_akp_moves_cuts_grooves_holes_and_marking_together_without_rotation(
             else [tuple(groove.dxf.start)[:2], tuple(groove.dxf.end)[:2]]
         )
         _assert_points(points, list(map(translated, path)))
-    for layer, centers in (("hole", original.holes), ("potay", original.countersinks)):
-        actual = [
-            tuple(c.dxf.center)[:2] for c in space.query(f'CIRCLE[layer=="{layer}"]')
-        ]
-        _assert_points(actual, list(map(translated, centers)), ordered=False)
+    _assert_points(
+        [
+            (*tuple(c.dxf.center)[:2], c.dxf.radius * 2)
+            for c in space.query('CIRCLE[layer=="hole"]')
+        ],
+        [(*translated(hole.center), hole.diameter) for hole in original.holes],
+        ordered=False,
+    )
+    assert not space.query('*[layer=="potay"]')
     (label,) = space.query("MTEXT")
     _assert_points([tuple(label.dxf.insert)[:2]], [translated(original.marking_origin)])
     assert label.dxf.char_height == 30
@@ -441,14 +459,22 @@ def test_akp_duplicate_marking_and_dimensions_keep_both_rows(tmp_path, captured_
     assert [label.plain_text() for label in space.query("MTEXT")] == ["Л2/1.9"] * 2
 
 
-def test_akp_real_dwg_round_trip(tmp_path, capsys):
+@pytest.mark.parametrize("variant", ["right", "left", "top"])
+def test_akp_real_dwg_round_trip(tmp_path, capsys, variant):
     if not dwg_writer.configure_oda():
         pytest.skip("requires ODA File Converter")
-    path = _save(_book(), tmp_path)
+    book = (
+        _top_book()
+        if variant == "top"
+        else _book("левый" if variant == "left" else "правый")
+    )
+    if variant == "left":
+        book.active["F4"] = 235
+    path = _save(book, tmp_path)
     output = tmp_path / "out"
     assert main([str(path), "-o", str(output)]) == 0
     dwg = output / "akp_r.dwg"
     assert list(output.iterdir()) == [dwg]
     assert dwg.read_bytes()[:6] == b"AC1032"
     assert "Total: 1 DWG file(s) generated" in capsys.readouterr().out
-    _check_document(odafc.readfile(dwg), placed=True)
+    _check_document(odafc.readfile(dwg), variant, placed=True)

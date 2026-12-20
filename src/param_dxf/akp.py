@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import combinations, pairwise
-from math import dist, isfinite
+from math import ceil, cos, dist, isfinite, sin, tau
+
+from ezdxf.math import bulge_to_arc
 
 from param_dxf.geometry import Point, point_in_polygon
 
@@ -16,18 +18,36 @@ _TOP_SHEAR = -0.015644
 _TOP_TAB_SHIFT = 0.0298805
 _NOTCH_TIP_X = 40.118958
 _NOTCH_TIP_Y = -31.344365
-HOLE_RADIUS = 2.75
-COUNTERSINK_RADIUS = 5.0
+_SMALL_HOLE = 5.5
+_LARGE_HOLE = 11.0
+_RELIEF_BULGE = 0.668178637919
+_TOP_CAP_BULGE = 0.668178513365
+# At the measured radii, chordal error from this angular step is below 0.001 mm.
+_ARC_CHECK_STEP = tau / 160
+_ARC_CHECK_MARGIN = 0.001
+
+
+@dataclass(frozen=True)
+class Hole:
+    center: Point
+    diameter: float
 
 
 @dataclass(frozen=True)
 class AkpPattern:
     contour: tuple[Point, ...]
     grooves: tuple[tuple[Point, ...], ...]  # open paths on dast
-    holes: tuple[Point, ...]
-    countersinks: tuple[Point, ...]  # a subset of the hole centers
+    holes: tuple[Hole, ...]
     marking_origin: Point
+    arcs: tuple[tuple[int, float], ...]  # start vertex index and signed bulge
     marking_direction: Point = (0.0, 1.0)
+
+    @property
+    def cut_vertices(self) -> tuple[tuple[float, float, float], ...]:
+        bulges = dict(self.arcs)
+        return tuple(
+            (x, y, bulges.get(index, 0.0)) for index, (x, y) in enumerate(self.contour)
+        )
 
     def translated(self, dx: float, dy: float) -> AkpPattern:
         """Move every feature together without changing its orientation."""
@@ -38,9 +58,9 @@ class AkpPattern:
         return AkpPattern(
             contour=tuple(map(place, self.contour)),
             grooves=tuple(tuple(map(place, path)) for path in self.grooves),
-            holes=tuple(map(place, self.holes)),
-            countersinks=tuple(map(place, self.countersinks)),
+            holes=tuple(Hole(place(hole.center), hole.diameter) for hole in self.holes),
             marking_origin=place(self.marking_origin),
+            arcs=self.arcs,
             marking_direction=self.marking_direction,
         )
 
@@ -76,13 +96,34 @@ def _segments_cross(a: Point, b: Point, c: Point, d: Point) -> bool:
 
 
 def _validate_pattern(pattern: AkpPattern) -> None:
-    outline = list(pattern.contour)
+    centers = [hole.center for hole in pattern.holes]
     if not all(
-        isfinite(value) for point in (*outline, *pattern.holes) for value in point
+        isfinite(value) for point in (*pattern.contour, *centers) for value in point
     ):
         raise ValueError("АКП: dimensions exceed the coordinate range")
+    if len(set(pattern.contour)) != len(pattern.contour):
+        raise ValueError("АКП: dimensions produce a degenerate cut contour")
+    outline: list[Point] = []
+    curved_edges: list[bool] = []
+    vertices = pattern.cut_vertices
+    for (x, y, bulge), (end_x, end_y, _) in pairwise((*vertices, vertices[0])):
+        start, end = (x, y), (end_x, end_y)
+        outline.append(start)
+        curved_edges.append(bool(bulge))
+        if bulge:
+            center, first, last, radius = bulge_to_arc(start, end, bulge)
+            sweep = (last - first) % tau
+            if bulge < 0:
+                first, sweep = last, -sweep
+            segments = ceil(abs(sweep) / _ARC_CHECK_STEP)
+            for index in range(1, segments):
+                angle = first + sweep * index / segments
+                outline.append(
+                    (center.x + radius * cos(angle), center.y + radius * sin(angle))
+                )
+                curved_edges.append(True)
     edges = list(pairwise((*outline, outline[0])))
-    if len(set(outline)) != len(outline) or any(
+    if any(
         _segments_cross(*edge, *other)
         for i, edge in enumerate(edges)
         for j, other in enumerate(edges)
@@ -90,19 +131,17 @@ def _validate_pattern(pattern: AkpPattern) -> None:
     ):
         raise ValueError("АКП: dimensions produce a self-intersecting cut contour")
 
-    radii = {
-        center: COUNTERSINK_RADIUS if center in pattern.countersinks else HOLE_RADIUS
-        for center in pattern.holes
-    }
-    for center, radius in radii.items():
-        if not point_in_polygon(center, outline) or any(
-            _edge_distance(center, p, q) < radius for p, q in edges
+    for hole in pattern.holes:
+        radius = hole.diameter / 2
+        if not point_in_polygon(hole.center, outline) or any(
+            _edge_distance(hole.center, p, q)
+            < radius + (_ARC_CHECK_MARGIN if curved else 0)
+            for (p, q), curved in zip(edges, curved_edges, strict=True)
         ):
-            raise ValueError(
-                "АКП: a hole or countersink does not fit inside the cut contour"
-            )
-    if len(radii) != len(pattern.holes) or any(
-        dist(p, q) < radii[p] + radii[q] for p, q in combinations(radii, 2)
+            raise ValueError("АКП: a hole does not fit inside the cut contour")
+    if any(
+        dist(a.center, b.center) < (a.diameter + b.diameter) / 2
+        for a, b in combinations(pattern.holes, 2)
     ):
         raise ValueError("АКП: holes overlap for these dimensions")
 
@@ -143,13 +182,16 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
     # have their own edge setbacks before the whole pattern is reflected.
     outer_top = (rt + e + (0.002713 if left else 0), step)
     step_inside = (rt + _RELIEF, step)
+    if left:
+        relief_end = (-36.015631359, a - 29.567555)
+        head_arc = ((-29.517362311, top), (-31.420661, a + 31.404969))
+        tail_arc = (-31.467180166, a - 31.451585353)
+    else:
+        relief_end = (-36.015631359, a - 29.750323248)
+        head_arc = ((-29.870124844, top), (-31.670102, a + 31.654409))
+        tail_arc = (-31.596416706, a - 31.580821893)
     contour = (
-        (tab_x + c, top + _FLANGE),
-        (tab_x, top + _FLANGE),
-        (tab_x, top),
-        (lt - _RELIEF, top),
-        (lt, a),
-        (lt - _RELIEF, a - _RELIEF),
+        relief_end,
         left_lip_top,
         (left_lip_top[0] - _FLANGE, left_lip_top[1]),
         (left_lip_bottom[0] - _FLANGE, left_lip_bottom[1]),
@@ -168,11 +210,17 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
         (rt, a),
         (rt + _RELIEF, top),
         (tab_x + c, top),
+        (tab_x + c, top + _FLANGE),
+        (tab_x, top + _FLANGE),
+        (tab_x, top),
+        *head_arc,
+        (lt, a),
+        tail_arc,
     )
     grooves = (
         ((0.0, 0.0), (lt, top), (rt, top), (c, 0.0)),
         ((lt, a), (rt, a)),
-        (right_relief_bottom, (c, 0.0), (0.0, 0.0), left_lip_bottom, contour[5]),
+        (right_relief_bottom, (c, 0.0), (0.0, 0.0), left_lip_bottom, relief_end),
     )
 
     top_right_holes = ((rt + 10.950747, a - 25.056101), (rt + 11.168315, a + 24.852253))
@@ -186,21 +234,15 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
             5,
         )
     )
-    # The central pair have a small, measured CAD offset from their row pitch.
+    # The central hole has a small, measured CAD offset from its row pitch.
     mid_x, mid_y = outer_row[2]
     outer_row[2] = (mid_x + (-0.000012 if left else 0.000018), mid_y - 0.009657)
-    inner_x = step_inside[0] + 29
-    inner_row = list(
-        _drill_row((inner_x, wing_bottom + 102.5), (inner_x, step - 87.5), 5)
-    )
-    mid_x, mid_y = inner_row[2]
-    inner_row[2] = (mid_x, mid_y - 0.009657)
     left_row = _drill_row(
         (left_lip_bottom[0] - _FLANGE / 2 - 0.001546, left_lip_bottom[1] + 100),
         (left_lip_top[0] - _FLANGE / 2 + 0.000013, left_lip_top[1] - 100),
         6,
     )
-    holes = (
+    small_holes = (
         (-26.203904, -7.815556),
         (24.852259, -11.168321),
         (c - 25.056107, -10.950753),
@@ -209,10 +251,18 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
         (lt - 10.943886, a - 25.049241),
         (lt - 11.147734, a + 24.831673),
         *outer_row,
-        (c + 127.5, wing_bottom + 15),
-        *inner_row,
         *left_row,
+        (c + 64.467605180, wing_bottom + 6.884241010),
+        (
+            c + d - (64.483468297 if left else 64.519895845),
+            wing_bottom + (20.281098503 if left else 20.276408260),
+        ),
     )
+    large_holes = (
+        (rt + 11.168591267, step + 24.851927666),
+        (rt + 25.056377144, step + 10.950421599),
+    )
+    arcs = ((22, _RELIEF_BULGE), (25, -_RELIEF_BULGE))
     marking_origin = (c / 2 + 0.603369, a / 2 - 191.859077)
     if left:
 
@@ -221,15 +271,18 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
 
         contour = tuple(map(reflect, contour))
         grooves = tuple(tuple(map(reflect, path)) for path in grooves)
-        holes = tuple(map(reflect, holes))
+        small_holes = tuple(map(reflect, small_holes))
+        large_holes = tuple(map(reflect, large_holes))
         marking_origin = reflect(marking_origin)
+        arcs = tuple((index, -bulge) for index, bulge in arcs)
 
     pattern = AkpPattern(
         contour=contour,
         grooves=grooves,
-        holes=holes,
-        countersinks=(),
+        holes=tuple(Hole(center, _SMALL_HOLE) for center in small_holes)
+        + tuple(Hole(center, _LARGE_HOLE) for center in large_holes),
         marking_origin=marking_origin,
+        arcs=arcs,
     )
     _validate_pattern(pattern)
     return pattern
@@ -257,7 +310,28 @@ def build_top_akp(dims: dict[str, float]) -> AkpPattern:
     lower_right = (a + tab, -d + 0.2023878)
     r = _RELIEF
     cap = f + r + _FLANGE
+    cap_left = (29.962983269, f + r)
+    cap_right = (a - 29.501843786, f + r)
     contour = (
+        (a + 31.222464202, f + 31.222464202),
+        (a, f),
+        (a - 31.405106044, f + 31.405106045),
+        cap_right,
+        (a, f + r),
+        (a, cap),
+        (0.0, cap),
+        (0.0, f + r),
+        cap_left,
+        (31.731180899, f + 31.731180901),
+        (0.0, f),
+        (-31.736961604, f + 31.736961605),
+        (-r, f + 29.971153285),
+        (-r, r),
+        (0.0, 0.0),
+        (-r, -r),
+        (0.0, -r),
+        (0.0, skirt_join),
+        (-tab, skirt_join),
         lower_left,
         lower_right,
         (a + tab, skirt_join),
@@ -266,37 +340,29 @@ def build_top_akp(dims: dict[str, float]) -> AkpPattern:
         (a + r, -r),
         (a, 0.0),
         (a + r, r),
-        (a + r, f - r),
-        (a, f),
-        (a + r, f + r),
-        (a, f + r),
-        (a, cap),
-        (0.0, cap),
-        (0.0, f + r),
-        (-r, f + r),
-        (0.0, f),
-        (-r, f - r),
-        (-r, r),
-        (0.0, 0.0),
-        (-r, -r),
-        (0.0, -r),
-        (0.0, skirt_join),
-        (-tab, skirt_join),
+        (a + r, f + 29.243544079),
     )
     grooves = (
         ((0.0, 0.0), (a, 0.0)),
-        ((0.0, f), (a, f)),
-        ((a, -r), (a, f + r), (0.0, f + r), (0.0, -r)),
+        (cap_left, cap_right),
+        ((a, -r), (a, f), (-r, f)),
+        ((0.0, f), (0.0, -r)),
     )
     end_holes = (
-        (-10.9507592, f - 25.0560885),
-        (-11.1683274, f + 24.8522653),
         (-10.9507468, -25.0561009),
         (-11.168315, 24.8522529),
-        (a + 10.9507468, f - 25.0561009),
-        (a + 11.168315, f + 24.8522529),
         (a + 10.9507468, -25.0561009),
         (a + 11.168315, 24.8522529),
+        (25.049240767, f + 10.943886739),
+        (-24.831672611, f + 11.147734702),
+        (a - 25.049240767, f + 10.943886739),
+        (a + 24.831672611, f + 11.147734702),
+    )
+    large_holes = (
+        (-10.951023104, f - 25.056377127),
+        (-24.861619295, f - 11.147788895),
+        (a + 10.951023104, f - 25.056377127),
+        (a + 24.861619304, f - 11.147788878),
     )
     outer_row = tuple(
         (
@@ -307,15 +373,21 @@ def build_top_akp(dims: dict[str, float]) -> AkpPattern:
         )
         for x in _top_drill_row_x(97.6504871, a - 96.3546562, 7.6022622)
     )
-    inner_row = tuple(
-        (x, -65.0) for x in _top_drill_row_x(94.3067466, a - 99.6932534, 7.6022837)
-    )
+    inner_row = _drill_row((94.306746621, -10.0), (a - 99.693253377, -10.0), 4)
     pattern = AkpPattern(
         contour=contour,
         grooves=grooves,
-        holes=(*end_holes, *outer_row, *inner_row),
-        countersinks=(),
+        holes=tuple(
+            Hole(center, _SMALL_HOLE) for center in (*end_holes, *outer_row, *inner_row)
+        )
+        + tuple(Hole(center, _LARGE_HOLE) for center in large_holes),
         marking_origin=(a / 2 - 97.7433051, f / 2 + 40.7851972),
+        arcs=(
+            (2, -_TOP_CAP_BULGE),
+            (8, -_TOP_CAP_BULGE),
+            (11, _RELIEF_BULGE),
+            (27, _RELIEF_BULGE),
+        ),
         marking_direction=(1.0, 0.0),
     )
     _validate_pattern(pattern)

@@ -1,6 +1,6 @@
 import logging
 
 APP_NAME = "ParamDXF"
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 logging.getLogger(__name__).addHandler(logging.NullHandler())

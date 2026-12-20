@@ -18,7 +18,7 @@ from ezdxf.document import Drawing
 from ezdxf.filemanagement import new
 from ezdxf.layouts.layout import Modelspace
 
-from param_dxf.akp import COUNTERSINK_RADIUS, HOLE_RADIUS, AkpPattern
+from param_dxf.akp import AkpPattern
 from param_dxf.geometry import Point, bounding_box
 
 _MAC_ODA = Path("/Applications/ODAFileConverter.app/Contents/MacOS/ODAFileConverter")
@@ -79,7 +79,7 @@ def build_akp_drawing(items: Sequence[tuple[AkpPattern, str]]) -> Drawing:
 
 def _draw_akp(space: Modelspace, pattern: AkpPattern, marking: str) -> None:
     space.add_lwpolyline(
-        pattern.contour, format="xy", close=True, dxfattribs={"layer": "crop"}
+        pattern.cut_vertices, format="xyb", close=True, dxfattribs={"layer": "crop"}
     )
     for path in pattern.grooves:
         attrs = {"layer": "dast"}
@@ -87,10 +87,8 @@ def _draw_akp(space: Modelspace, pattern: AkpPattern, marking: str) -> None:
             space.add_line(*path, dxfattribs=attrs)
         else:
             space.add_lwpolyline(path, format="xy", dxfattribs=attrs)
-    for center in pattern.holes:
-        space.add_circle(center, HOLE_RADIUS, dxfattribs={"layer": "hole"})
-    for center in pattern.countersinks:
-        space.add_circle(center, COUNTERSINK_RADIUS, dxfattribs={"layer": "potay"})
+    for hole in pattern.holes:
+        space.add_circle(hole.center, hole.diameter / 2, dxfattribs={"layer": "hole"})
     label = re.sub(r"(?<=\d),(?=\d)", ".", " ".join(marking.split()))
     style = label_style(label)
     label = label.replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}")
