@@ -207,7 +207,15 @@ def parse_sheet(ws: Worksheet) -> SheetResult:
             break  # end of data (SPEC.md §2.4): checked on raw, pre-inheritance cells
 
         if manufactured_columns:
-            status = row_cells[manufactured_columns[0] - 1].value
+            raw_status = row_cells[manufactured_columns[0] - 1].value
+            status = raw_status
+            if isinstance(raw_status, str):
+                status = {
+                    "true": True,
+                    "истина": True,
+                    "false": False,
+                    "ложь": False,
+                }.get(raw_status.strip().casefold())
             if status is True:
                 manufactured_skipped += 1
                 row_idx += 1
@@ -216,7 +224,8 @@ def parse_sheet(ws: Worksheet) -> SheetResult:
                 warnings.append(
                     RowWarning(
                         row_idx,
-                        f"column 'изготовлено' requires Excel TRUE or FALSE (got {status!r}), row skipped",
+                        "column 'изготовлено' requires TRUE, FALSE, ИСТИНА or ЛОЖЬ "
+                        f"(got {raw_status!r}), row skipped",
                     )
                 )
                 row_idx += 1

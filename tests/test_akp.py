@@ -206,22 +206,25 @@ def test_top_signature_is_detected_without_a_filename_hint(tmp_path, side):
     assert part.side == "верхний"
 
 
-def test_manufactured_status_checked_before_dimensions(tmp_path):
+@pytest.mark.parametrize(
+    ("made", "pending"), [(True, False), ("TRUE", "FALSE"), (" ИстинА ", " лОжЬ ")]
+)
+def test_manufactured_status_checked_before_dimensions(tmp_path, made, pending):
     book = _book(side=" ЛЕВЫЙ ")
     sheet = book.active
     sheet.insert_cols(1)
-    sheet["A2"] = "изготовлено"
-    sheet["A4"] = True
+    sheet["A2"] = "Изготовлено"
+    sheet["A4"] = made
     sheet["C4"] = "unusable, but already made"
-    for status in (None, "FALSE", 0, False):
+    for status in (None, "нет", 0, 1, pending):
         sheet.append([status, "Л2/1,8", 1982.5, 1655, 304, 235, 230, 297.5, 1635])
     (result,) = parse_workbook(_save(book, tmp_path)).sheets
     assert result.error is None
     assert result.manufactured_skipped == 1
-    assert [warning.row_number for warning in result.warnings] == [5, 6, 7]
+    assert [warning.row_number for warning in result.warnings] == [5, 6, 7, 8]
     assert all("изготовлено" in warning.message for warning in result.warnings)
     (part,) = result.parts
-    assert part.row_number == 8 and part.side == "ЛЕВЫЙ"
+    assert part.row_number == 9 and part.side == "ЛЕВЫЙ"
 
 
 def test_all_manufactured_is_a_successful_noop(tmp_path, capsys):
