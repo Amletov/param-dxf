@@ -347,6 +347,7 @@ def build_top_akp(dims: dict[str, float]) -> AkpPattern:
         (cap_left, cap_right),
         ((a, -r), (a, f), (-r, f)),
         ((0.0, f), (0.0, -r)),
+        ((a, f), (a + r, f)),
     )
     end_holes = (
         (-10.9507468, -25.0561009),

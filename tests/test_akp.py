@@ -99,7 +99,7 @@ def _check_document(doc, variant="right", *, placed=False):
     assert Counter((e.dxf.layer, e.dxftype()) for e in space) == {
         ("crop", "LWPOLYLINE"): 1,
         ("dast", "LWPOLYLINE"): 1 if variant == "top" else 2,
-        ("dast", "LINE"): 3 if variant == "top" else 1,
+        ("dast", "LINE"): 4 if variant == "top" else 1,
         ("hole", "CIRCLE"): 22 if variant == "top" else 23,
         ("text", "MTEXT"): 1,
     }
