@@ -1,23 +1,12 @@
-"""Workbook-level DWG export for откос and cassette profiles."""
+"""Workbook-level DWG export and CLI options."""
 
 from pathlib import Path
 
 import openpyxl
 import pytest
-from ezdxf import units
-from ezdxf.addons import odafc
 
 from param_dxf import dwg_writer
-from param_dxf.cli import build_parser, convert, main
-
-
-def _cut_bounds(doc):
-    cuts = doc.modelspace().query('POLYLINE[layer=="CUT"]')
-    assert all(cut.is_closed for cut in cuts)
-    return [
-        (min(x for x, _, _ in cut.points()), max(x for x, _, _ in cut.points()))
-        for cut in cuts
-    ]
+from param_dxf.cli import build_parser, main
 
 
 def test_cli_defaults():
@@ -44,142 +33,86 @@ def test_invalid_gap_is_rejected(gap, capsys):
     assert "--gap must be a finite non-negative number" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    ("workbook", "parts", "bends"), [("298", 18, 2), ("299", 5, 3)]
-)
-def test_cassettes_export_one_approx_dwg(
-    tmp_path, capsys, captured_dwgs, workbook, parts, bends, local_reference
-):
-    fixture = local_reference(f"{workbook}.xlsx")
-    assert main([str(fixture), "-o", str(tmp_path)]) == 0
-    filename = f"{workbook}_approx.dwg"
-    (path,) = tmp_path.iterdir()
-    assert path.name == filename
-    doc = captured_dwgs[path]
-    assert doc.dxfversion == "AC1032"
-    assert doc.units == units.MM
-    assert doc.header["$MEASUREMENT"] == 1
-    bounds = _cut_bounds(doc)
-    assert len(bounds) == parts and bounds[0][0] == 0
-    for (_, right), (left, _) in zip(bounds, bounds[1:]):
-        assert left - right == pytest.approx(10)
-    space = doc.modelspace()
-    assert len(space.query('LINE[layer=="BEND"]')) == parts * bends
-    assert [t.dxf.text for t in space.query('TEXT[layer=="TEXT"]')] == [
-        "APPROX - NO BEND ALLOWANCE"
-    ] * parts
-    report = capsys.readouterr().out
-    assert f"{filename}  ({parts} part instance(s))" in report
-    assert "Total: 1 DWG file(s) generated" in report
+def test_legacy_flags_do_not_change_akp_export(tmp_path, akp_workbook, captured_dwgs):
+    book = openpyxl.load_workbook(akp_workbook)
+    sheet = book.worksheets[0]
+    sheet.cell(row=2, column=9, value="Кол-во")
+    sheet.cell(row=3, column=9, value=5)
+    book.save(akp_workbook)
+    book.close()
+    original = akp_workbook.read_bytes()
 
-
-def test_otkos_exports_exact_dwg_and_writes_area(
-    tmp_path, captured_dwgs, local_reference
-):
-    fixture = local_reference("otkos_stepped.xlsx")
-    original = fixture.read_bytes()
-    report = convert(fixture, tmp_path, with_labels=False)
-    dwg = tmp_path / "otkos_stepped.dwg"
-    assert "otkos_stepped.dwg  (1 part instance(s))" in report
-    space = captured_dwgs[dwg].modelspace()
-    assert not space.query('TEXT[layer=="TEXT"]')
-    assert len(space.query('LINE[layer=="BEND"]')) == 5
-    assert _cut_bounds(captured_dwgs[dwg]) == [(0, 2110)]
-    out_xlsx = tmp_path / "otkos_stepped_with_area.xlsx"
-    assert set(tmp_path.iterdir()) == {dwg, out_xlsx}
-    wb = openpyxl.load_workbook(out_xlsx)
-    try:
-        ws = wb["Откос"]
-        header_row = next(ws.iter_rows(min_row=3, max_row=3, values_only=True))
-        area_col = header_row.index("Площадь изделия") + 1
-        assert ws.cell(row=4, column=area_col).value == pytest.approx(1.138)
-    finally:
-        wb.close()
-    assert fixture.read_bytes() == original
-
-
-@pytest.mark.parametrize("multiply_qty", [False, True])
-def test_quantity_gap_and_labels_stay_in_one_dwg(tmp_path, captured_dwgs, multiply_qty):
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.append(["А", "Б", "В", "L", "Кол-во", "Лев/Прав", "Цвет"])
-    ws.append([300, 40, 50, 800, 2, "прав", "чёрный"])
-    ws.append([310, 40, 50, 600, None, "лев", None])
-    xlsx = tmp_path / "Заказ 5.xlsx"
-    wb.save(xlsx)
-    wb.close()
-    out = tmp_path / "out"
-    flags = ["--multiply-qty"] if multiply_qty else []
+    ordinary = tmp_path / "ordinary"
+    compatible = tmp_path / "compatible"
+    assert main([str(akp_workbook), "-o", str(ordinary)]) == 0
     assert (
-        main([str(xlsx), "-o", str(out), "--with-labels", "--gap", "14.5", *flags]) == 0
+        main(
+            [
+                str(akp_workbook),
+                "-o",
+                str(compatible),
+                "--with-labels",
+                "--multiply-qty",
+            ]
+        )
+        == 0
     )
-    (path,) = out.iterdir()
-    assert path.name == "Заказ 5_approx.dwg"
-    doc = captured_dwgs[path]
-    expected = (
-        [(0, 800), (814.5, 1614.5), (1629, 2229)]
-        if multiply_qty
-        else [(0, 800), (814.5, 1414.5)]
-    )
-    assert _cut_bounds(doc) == expected
-    space = doc.modelspace()
-    bends = space.query('LINE[layer=="BEND"]')
-    assert [
-        (bends[i * 2].dxf.start.x, bends[i * 2].dxf.start.y)
-        for i in range(len(expected))
-    ] == [
-        (left, 90 if i < len(expected) - 1 else 310)
-        for i, (left, _) in enumerate(expected)
-    ]
-    markers = [
-        text
-        for text in space.query('TEXT[layer=="TEXT"]')
-        if text.dxf.text == "APPROX - NO BEND ALLOWANCE"
-    ]
-    assert [text.dxf.insert.x for text in markers] == [left for left, _ in expected]
-    assert any(
-        text.dxf.text == "color=chernyy" for text in space.query('TEXT[layer=="TEXT"]')
-    )
+    for folder in (ordinary, compatible):
+        target = folder / "akp_r.dwg"
+        assert list(folder.iterdir()) == [target]
+        space = captured_dwgs[target].modelspace()
+        assert len(space.query('LWPOLYLINE[layer=="crop"]')) == 1
+        (label,) = space.query('MTEXT[layer=="text"]')
+        assert label.plain_text() == "Л2/1.9"
+    assert akp_workbook.read_bytes() == original
 
 
-def test_unrecognized_old_otkos_signature_writes_nothing(
-    tmp_path, capsys, local_reference
-):
-    assert main([str(local_reference("296.xlsx")), "-o", str(tmp_path)]) == 1
-    assert "SHEET SKIPPED — no header row found" in capsys.readouterr().out
-    assert not list(tmp_path.iterdir())
+@pytest.mark.parametrize(
+    ("name", "headers", "sizes"),
+    [
+        ("296", ["А", "Н"], [100, 50]),
+        ("298", ["А", "Б", "В", "L"], [300, 40, 50, 1000]),
+        ("299", ["Г", "А", "Б", "В", "L"], [100, 300, 40, 50, 1000]),
+        (
+            "otkos_stepped",
+            ["А1", "В1", "В2", "L1", "L2", "L3", "К", "J"],
+            [165, 205, 330, 1675, 2000, 2000, 40, 30],
+        ),
+    ],
+)
+def test_unsupported_workbooks_write_nothing(tmp_path, capsys, name, headers, sizes):
+    book = openpyxl.Workbook()
+    sheet = book.worksheets[0]
+    sheet.append(headers)
+    sheet.append(sizes)
+    source = tmp_path / f"{name}.xlsx"
+    book.save(source)
+    book.close()
+
+    output = tmp_path / "output"
+    assert main([str(source), "-o", str(output)]) == 1
+    assert "SHEET SKIPPED" in capsys.readouterr().out
+    assert not output.exists()
 
 
-def test_missing_oda_is_reported_for_cassettes_without_dxf_fallback(
-    tmp_path, capsys, monkeypatch, local_reference
+def test_missing_oda_is_reported_without_dxf_fallback(
+    tmp_path, capsys, monkeypatch, akp_workbook
 ):
     monkeypatch.setattr(dwg_writer, "configure_oda", lambda: False)
-    assert main([str(local_reference("298.xlsx")), "-o", str(tmp_path)]) == 1
+    output = tmp_path / "output"
+    assert main([str(akp_workbook), "-o", str(output)]) == 1
     report = capsys.readouterr().out
-    assert "DWG EXPORT ERROR: 298_approx.dwg: ODA File Converter not found" in report
+    assert "DWG EXPORT ERROR: akp_r.dwg: ODA File Converter not found" in report
     assert "Total: 0 DWG file(s) generated, 0 part instance(s) written" in report
-    assert not list(tmp_path.iterdir())
+    assert not list(output.iterdir())
 
 
 def test_invalid_output_directory_is_a_reported_export_error(
-    tmp_path, capsys, local_reference
+    tmp_path, capsys, akp_workbook
 ):
     output = tmp_path / "not-a-directory"
     output.touch()
-    assert main([str(local_reference("298.xlsx")), "-o", str(output)]) == 1
+    assert main([str(akp_workbook), "-o", str(output)]) == 1
     report = capsys.readouterr().out
-    assert "DWG EXPORT ERROR: 298_approx.dwg:" in report
+    assert "DWG EXPORT ERROR: akp_r.dwg:" in report
     assert "Total: 0 DWG file(s) generated" in report
-
-
-def test_cassette_real_dwg_round_trip(tmp_path, local_reference):
-    if not dwg_writer.configure_oda():
-        pytest.skip("requires ODA File Converter")
-    assert main([str(local_reference("298.xlsx")), "-o", str(tmp_path)]) == 0
-    (path,) = tmp_path.iterdir()
-    assert path.name == "298_approx.dwg" and path.read_bytes()[:6] == b"AC1032"
-    doc = odafc.readfile(path)
-    assert doc.units == units.MM
-    bounds = _cut_bounds(doc)
-    assert len(bounds) == 18
-    assert bounds[1][0] - bounds[0][1] == pytest.approx(10)

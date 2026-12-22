@@ -54,50 +54,18 @@ and uses setuptools with sources under `src/param_dxf/`. For a new environment, 
 
 ## Project status
 
-Parsing, geometry for `otkos`, `cassette_3`, `cassette_4`, `akp`, and `akp_top`, and shared DWG
-output are implemented and wired together end-to-end. `otkos` uses an 8-column signature
-(`А1,В1,В2,L1,L2,L3,К,J`) from a technologist-supplied real DXF sample, replacing the old two-column
-(`А`,`Н`) signature — 296.xlsx (the old sample) no longer matches any registered type and is intentionally
-not used as an example for now. This signature itself went through one revision (SPEC §4.3.1): the
-technologist's original 8 columns were `А1,А2,В1,В2,L1,L2,L3,С`, but `А2`/`С` turned out to be
-non-geometric (a duplicate of `В2` and a checksum of `L2-L1`) and were dropped, while `К`/`J` (a corner
-relief and a far-end insert extent, previously a single fixed constant) were confirmed to vary per order
-and added as real per-row inputs. `otkos`'s geometry — including that far-end insert, once thought to be a
-one-off drafting anomaly and now confirmed a real, parametrized part feature — matches the reference DXF
-exactly (0.0 mm on every vertex); it is exact geometry (not the cassette types' approximation) and gets no
-`_approx` filename suffix. `L2 != L3` has no confirmed geometry (no second sample exists to derive one) and
-is rejected as a row-level error rather than guessed at. **Read `SPEC.md` before implementing anything** —
-it is the authoritative design doc, produced through a detailed interview with the user and inspection of
-the sample files, and takes precedence over the summary below if the two ever disagree.
+**Read [SPEC.md](SPEC.md) before implementing anything.** It defines the
+supported right, left and top АКП variants and the workflow for adding new
+parts from reference XLSX and DWG pairs.
 
-### CLI and output
+- `types_registry.py`, `models.py`, `parser.py`: match normalized dimension
+  headers, validate the single worksheet, and filter `изготовлено` rows.
+- `akp.py`, `geometry.py`: build and validate the flat patterns, and calculate
+  placement offsets without rotating the parts.
+- `conversion.py`, `dwg_writer.py`, `report.py`: prepare one document shared by
+  CLI and GUI, publish the DWG or DXF, and report the result.
+- `gui.py`, `preview.py`, `label_strokes.py`: desktop preview and ArtCAM
+  stroke labels.
 
-`param-dxf <input.xlsx> [-o OUTPUT_DIR] [--with-labels] [--multiply-qty] [--gap MM]`
-accepts a workbook with exactly one worksheet and exports one DWG 2018 via
-ODA File Converter (SPEC §6–§8, §12). All accepted parts are placed left to
-right in row order, with a 10 mm gap by default and no nesting or rotation.
-The file is named `<workbook>[_approx].dwg`; only cassettes have the `_approx`
-suffix and mandatory warning text. `--multiply-qty` adds copies to the same
-DWG for откос and cassettes, not АКП. For откос the CLI also writes
-`<workbook>_with_area.xlsx` when the area column is present.
-
-### Module layout (`src/param_dxf/`)
-
-- `types_registry.py`, `models.py`, `parser.py`: recognize types by normalized
-  dimension headers, enforce the one-worksheet rule, apply column-specific
-  inheritance and `изготовлено` filtering, and diagnose row/sheet errors (§2–§3, §8).
-- `profiles.py`, `akp.py`, `bend_allowance.py`: build the per-type flat patterns.
-  Cassette dimensions approximate a flat pattern without bend allowance (§4–§5).
-- `geometry.py`: bounds, `row_offsets` for translation-only placement, contour
-  and bend transforms, label positioning, and shoelace area.
-- `profile_writer.py`, `dwg_writer.py`: populate one modelspace with the
-  appropriate layers and labels (§6), then publish via ODA without replacing
-  previous output on failure. `naming.py` handles filenames and transliteration.
-- `cli.py`, `report.py`, `area_writeback.py`: coordinate conversion, report the
-  actual output, and write откос area per input row without modifying the source.
-
-`tests/test_cli.py` and `tests/test_akp.py` cover consolidated exports and
-run real DWG round trips when ODA is available. The parser and geometry golden
-tests use `tests/fixtures/`; `296.xlsx` is a negative test, not an откос example.
-Folder batching, nesting, and bend-allowance calculation are out of scope
-(SPEC §11).
+`tests/test_akp.py` compares all three variants with measured reference geometry
+and runs real DWG round trips when ODA File Converter is available.

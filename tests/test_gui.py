@@ -129,11 +129,11 @@ def test_artcam_missing_glyph_can_be_exported_as_text(akp_workbook):
     book.save(akp_workbook)
     book.close()
 
-    strokes = gui._prepare_preview(akp_workbook, False, False, 10, artcam_labels=True)
+    strokes = gui._prepare_preview(akp_workbook, 10, artcam_labels=True)
     assert strokes.vector is None
     assert "Снимите галочку «Штриховые подписи для ArtCAM»" in strokes.error
 
-    editable = gui._prepare_preview(akp_workbook, False, False, 10, artcam_labels=False)
+    editable = gui._prepare_preview(akp_workbook, 10, artcam_labels=False)
     assert editable.vector is not None
     (label,) = editable.order.drawing.document.modelspace().query("MTEXT")
     assert label.plain_text() == "Л2/1.9中"

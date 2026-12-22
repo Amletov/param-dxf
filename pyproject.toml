@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "param-dxf"
 dynamic = ["version"]
-description = "Convert one XLSX order workbook to one DWG cutting/bend drawing for standard sheet-metal parts"
+description = "Convert XLSX orders for composite panels (АКП) to CAD cutting drawings"
 requires-python = ">=3.10"
 dependencies = [
     "ezdxf>=1.1",

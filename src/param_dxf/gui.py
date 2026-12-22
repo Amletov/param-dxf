@@ -46,16 +46,13 @@ from param_dxf.diagnostics import Diagnostics, log_failure
 from param_dxf.dwg_writer import configure_oda
 from param_dxf.geometry import DEFAULT_GAP
 from param_dxf.label_strokes import UnsupportedStrokeGlyphs, convert_labels_to_strokes
-from param_dxf.naming import DrawingFormat
+from param_dxf.models import DrawingFormat
 from param_dxf.preview import BACKGROUND, LAYER_COLORS, render_preview
 from param_dxf.report import workbook_report
 
 _LOG = logging.getLogger("param_dxf.gui")
 _ARTCAM_LABELS = "Штриховые подписи для ArtCAM"
 _PRODUCTS = {
-    "otkos": "Откос",
-    "cassette_3": "Кассета (3 стороны)",
-    "cassette_4": "Кассета (4 стороны)",
     "akp": "АКП боковой",
     "akp_top": "АКП верхний",
 }
@@ -123,10 +120,8 @@ class PreviewResult:
     error: str | None = None
 
 
-def _prepare_preview(
-    path: Path, labels: bool, multiply: bool, gap: float, *, artcam_labels: bool
-) -> PreviewResult:
-    order = prepare_order(path, labels, multiply_qty=multiply, gap=gap)
+def _prepare_preview(path: Path, gap: float, *, artcam_labels: bool) -> PreviewResult:
+    order = prepare_order(path, gap=gap)
     if order.drawing is None:
         return PreviewResult(order, None)
     document = order.drawing.document
@@ -197,19 +192,12 @@ class MainWindow(QMainWindow):
             row.addWidget(field, 1)
             row.addWidget(button)
             form.addRow(label, row)
-        options = QHBoxLayout()
         self.gap = QDoubleSpinBox()
         self.gap.setDecimals(6)
         self.gap.setRange(0.0, 1e12)
         self.gap.setValue(DEFAULT_GAP)
         self.gap.setSuffix(" мм")
-        self.labels = QCheckBox("Подписи откосов и кассет")
-        self.multiply = QCheckBox("Учесть количество (кроме АКП)")
-        options.addWidget(self.gap)
-        options.addWidget(self.labels)
-        options.addWidget(self.multiply)
-        options.addStretch()
-        form.addRow("Зазор:", options)
+        form.addRow("Зазор:", self.gap)
         self.artcam_labels = QCheckBox(_ARTCAM_LABELS)
         self.artcam_labels.setToolTip(
             "Сохраняет подписи в DXF как одинарные штрихи. "
@@ -267,10 +255,9 @@ class MainWindow(QMainWindow):
             " &nbsp; ".join(
                 f'<span style="color: {LAYER_COLORS[layer]}">■</span> {title}'
                 for layer, title in (
-                    ("cut", "Рез"),
-                    ("bend", "Гиб / фрезеровка"),
+                    ("crop", "Рез"),
+                    ("dast", "Фрезеровка"),
                     ("hole", "Отверстия"),
-                    ("potay", "Зенковка"),
                     ("text", "Подписи"),
                 )
             )
@@ -302,8 +289,6 @@ class MainWindow(QMainWindow):
         self.output_browse.clicked.connect(self._browse_output)
         self.input_path.textChanged.connect(self._invalidate)
         self.gap.valueChanged.connect(self._invalidate)
-        self.labels.toggled.connect(self._invalidate)
-        self.multiply.toggled.connect(self._invalidate)
         self.artcam_labels.toggled.connect(self._invalidate)
         self.preview_button.clicked.connect(self._prepare)
         self.export_button.clicked.connect(self._export)
@@ -355,18 +340,12 @@ class MainWindow(QMainWindow):
         if path.suffix.casefold() != ".xlsx" or not path.is_file():
             self.status.setText("Выберите существующий файл .xlsx.")
             return
-        labels, multiply, gap = (
-            self.labels.isChecked(),
-            self.multiply.isChecked(),
-            self.gap.value(),
-        )
+        gap = self.gap.value()
         artcam_labels = self._drawing_format == "DXF" and self.artcam_labels.isChecked()
         self._invalidate()
         self._start(
             "Подготовка предпросмотра",
-            lambda: _prepare_preview(
-                path, labels, multiply, gap, artcam_labels=artcam_labels
-            ),
+            lambda: _prepare_preview(path, gap, artcam_labels=artcam_labels),
         )
 
     @Slot()
@@ -375,17 +354,13 @@ class MainWindow(QMainWindow):
         if order is None or order.drawing is None or self._worker is not None:
             return
         directory = self._directory()
-        existing = [
-            path.name
-            for path in order.intended_outputs(directory, self._drawing_format)
-            if path.exists()
-        ]
+        target = order.drawing_path(directory, self._drawing_format)
         if (
-            existing
+            target.exists()
             and QMessageBox.question(
                 self,
-                "Заменить файлы?",
-                "Заменить существующие файлы?\n" + "\n".join(existing),
+                "Заменить файл?",
+                f"Заменить существующий файл?\n{target.name}",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -424,10 +399,6 @@ class MainWindow(QMainWindow):
             self._written_directory = result.files[0].parent if result.files else None
             if result.exit_code == 0:
                 self.status.setText(f"Готово. Записано файлов: {len(result.files)}.")
-            elif result.files:
-                self.status.setText(
-                    f"{self._drawing_format} сохранён, но не все результаты записаны. См. отчёт."
-                )
             else:
                 self.status.setText(f"{self._drawing_format} не записан. См. отчёт.")
         else:
@@ -467,14 +438,7 @@ class MainWindow(QMainWindow):
         self._order = order
         (sheet,) = order.workbook.sheets
         product = _PRODUCTS.get(sheet.product_type or "", "Изделия")
-        warning = (
-            " Приблизительная геометрия: без припуска на гиб."
-            if order.approximate
-            else ""
-        )
-        self.status.setText(
-            f"{product}. Экземпляров: {order.drawing.instance_count}.{warning}"
-        )
+        self.status.setText(f"{product}. Экземпляров: {order.drawing.instance_count}.")
 
     def _refresh_actions(self) -> None:
         idle = self._worker is None
@@ -485,8 +449,6 @@ class MainWindow(QMainWindow):
             self.input_browse,
             self.output_browse,
             self.gap,
-            self.labels,
-            self.multiply,
             self.artcam_labels,
         ):
             control.setEnabled(idle)

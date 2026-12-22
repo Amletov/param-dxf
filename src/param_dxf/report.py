@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from param_dxf.models import WorkbookResult
-from param_dxf.naming import DrawingFormat
+from param_dxf.models import DrawingFormat, WorkbookResult
 
 
 @dataclass(frozen=True)
@@ -27,7 +26,7 @@ def workbook_report(
 
     warning_count = manufactured = 0
     for sheet in result.sheets:
-        lines.append(f"Sheet {sheet.meta.sheet_name!r}:")
+        lines.append(f"Sheet {sheet.sheet_name!r}:")
         if sheet.error is not None:
             lines.append(f"  SHEET SKIPPED — {sheet.error}")
         else:

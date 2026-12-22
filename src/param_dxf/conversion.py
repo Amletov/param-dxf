@@ -14,30 +14,13 @@ from ezdxf.document import Drawing
 from openpyxl.utils.exceptions import InvalidFileException
 
 from param_dxf.akp import AkpPattern, build_left_akp, build_right_akp, build_top_akp
-from param_dxf.area_writeback import write_areas
-from param_dxf.bend_allowance import NoBendAllowance
 from param_dxf.dwg_writer import build_akp_drawing, write_dwg
-from param_dxf.geometry import (
-    DEFAULT_GAP,
-    Profile,
-    polygon_area,
-    row_offsets,
-    translate_profile,
-)
-from param_dxf.models import Part, RowWarning, SheetResult, WorkbookResult
-from param_dxf.naming import DrawingFormat, build_workbook_filename
+from param_dxf.geometry import DEFAULT_GAP, row_offsets
+from param_dxf.models import DrawingFormat, RowWarning, SheetResult, WorkbookResult
 from param_dxf.parser import parse_workbook
-from param_dxf.profile_writer import build_profile_drawing, mirrored_for_side
-from param_dxf.profiles import (
-    APPROX_TYPES,
-    PROFILE_BUILDERS,
-    build_profile,
-    total_width,
-)
 from param_dxf.report import DrawingOutput, workbook_report
-from param_dxf.types_registry import AKP_TOP_TYPE, AKP_TYPES
+from param_dxf.types_registry import AKP_TOP_TYPE
 
-_BEND_ALLOWANCE = NoBendAllowance()
 _LOG = logging.getLogger(__name__)
 
 
@@ -53,10 +36,9 @@ def _prepare_akp(
     items: list[tuple[AkpPattern, str]] = []
     warnings = list(sheet.warnings)
     for part in sheet.parts:
-        assert part.marking is not None  # required by the АКП parser
-        if part.part_type == AKP_TOP_TYPE:
+        if sheet.product_type == AKP_TOP_TYPE:
             build = build_top_akp
-        elif isinstance(part.side, str) and part.side.casefold() == "левый":
+        elif part.side.casefold() == "левый":
             build = build_left_akp
         else:
             build = build_right_akp
@@ -77,35 +59,6 @@ def _prepare_akp(
     return sheet, PreparedDrawing(build_akp_drawing(placed), len(placed))
 
 
-def _prepare_profiles(
-    sheet: SheetResult,
-    *,
-    gap: float,
-    with_labels: bool,
-    multiply_qty: bool,
-    approx: bool,
-) -> tuple[PreparedDrawing, dict[int, float]]:
-    items: list[tuple[Profile, Part]] = []
-    areas: dict[int, float] = {}
-    for part in sheet.parts:
-        profile = build_profile(part.part_type, part.dimensions, _BEND_ALLOWANCE)
-        if sheet.has_area_column:
-            areas[part.row_number] = polygon_area(profile.contour)
-        width = total_width(part.part_type, part.dimensions)
-        profile = mirrored_for_side(profile, part, width)
-        qty = part.qty
-        copies = qty if multiply_qty and isinstance(qty, int) and qty > 0 else 1
-        items.extend([(profile, part)] * copies)
-
-    offsets = row_offsets((profile.contour for profile, _ in items), gap)
-    placed = [
-        (translate_profile(profile, *offset), part)
-        for (profile, part), offset in zip(items, offsets)
-    ]
-    doc = build_profile_drawing(placed, with_labels=with_labels, approx=approx)
-    return PreparedDrawing(doc, len(placed)), areas
-
-
 @dataclass(frozen=True)
 class ConversionOutcome:
     report: str
@@ -118,23 +71,13 @@ class PreparedOrder:
     input_path: Path
     workbook: WorkbookResult
     drawing: PreparedDrawing | None = None
-    approximate: bool = False
     already_done: bool = False
-    areas: dict[int, float] | None = None
     source_revision: tuple[int, ...] | None = None
 
-    def area_filename(self) -> str:
-        return f"{self.input_path.stem}_with_area.xlsx"
-
-    def intended_outputs(
+    def drawing_path(
         self, directory: Path, drawing_format: DrawingFormat = "DWG"
-    ) -> tuple[Path, ...]:
-        if self.drawing is None:
-            return ()
-        target = directory / build_workbook_filename(
-            self.input_path, approx=self.approximate, drawing_format=drawing_format
-        )
-        return (target, directory / self.area_filename()) if self.areas else (target,)
+    ) -> Path:
+        return directory / f"{self.input_path.stem}.{drawing_format.lower()}"
 
 
 def gap_error(gap: float) -> str | None:
@@ -153,9 +96,7 @@ def _revision(path: Path) -> tuple[int, ...] | None:
 
 def prepare_order(
     input_path: Path,
-    with_labels: bool,
     *,
-    multiply_qty: bool = False,
     gap: float = DEFAULT_GAP,
 ) -> PreparedOrder:
     error = gap_error(gap)
@@ -181,21 +122,10 @@ def prepare_order(
 
     (sheet,) = result.sheets
     prepared = None
-    areas: dict[int, float] = {}
-    approx = sheet.product_type in APPROX_TYPES
     _LOG.debug("Parsing complete in %.2fs", perf_counter() - start)
     if sheet.error is None and sheet.parts:
-        if sheet.product_type in AKP_TYPES:
-            sheet, prepared = _prepare_akp(sheet, gap)
-            result = replace(result, sheets=[sheet])
-        elif sheet.product_type in PROFILE_BUILDERS:
-            prepared, areas = _prepare_profiles(
-                sheet,
-                gap=gap,
-                with_labels=with_labels,
-                multiply_qty=multiply_qty,
-                approx=approx,
-            )
+        sheet, prepared = _prepare_akp(sheet, gap)
+        result = replace(result, sheets=[sheet])
 
     already_done = (
         sheet.error is None
@@ -216,9 +146,7 @@ def prepare_order(
         input_path,
         result,
         drawing=prepared,
-        approximate=approx,
         already_done=already_done,
-        areas=areas,
         source_revision=revision,
     )
 
@@ -243,7 +171,7 @@ def export_order(
             workbook_report(result, drawing_format=drawing_format),
             0 if order.already_done else 1,
         )
-    target, *area_targets = order.intended_outputs(output_dir, drawing_format)
+    target = order.drawing_path(output_dir, drawing_format)
     if _revision(order.input_path) != order.source_revision:
         _LOG.warning("Export rejected: input workbook changed after preparation")
         return ConversionOutcome(
@@ -276,26 +204,7 @@ def export_order(
             ),
             1,
         )
-    files = [target]
     output = DrawingOutput(target.name, prepared.instance_count)
     report = workbook_report(result, output=output, drawing_format=drawing_format)
-    if order.areas and area_targets:
-        (sheet,) = result.sheets
-        (area_path,) = area_targets
-        try:
-            if _revision(order.input_path) != order.source_revision:
-                raise OSError(
-                    "Input workbook changed during export; area workbook not written"
-                )
-            _LOG.debug("Writing area workbook")
-            if write_areas(
-                order.input_path, area_path, {sheet.meta.sheet_name: order.areas}
-            ):
-                files.append(area_path)
-        except (OSError, BadZipFile, InvalidFileException) as exc:
-            _LOG.warning("Area workbook write failed (%s)", type(exc).__name__)
-            return ConversionOutcome(
-                f"{report}\nAREA XLSX ERROR: {exc}", 1, tuple(files)
-            )
-    _LOG.info("Export complete in %.2fs: files=%d", perf_counter() - start, len(files))
-    return ConversionOutcome(report, 0, tuple(files))
+    _LOG.info("Export complete in %.2fs", perf_counter() - start)
+    return ConversionOutcome(report, 0, (target,))

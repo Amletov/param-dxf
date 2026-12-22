@@ -15,9 +15,7 @@ from param_dxf.label_strokes import stroke_font_face
 
 BACKGROUND = "#17212b"
 LAYER_COLORS = {
-    "cut": "#e4edf6",
     "crop": "#e4edf6",
-    "bend": "#ffbd66",
     "dast": "#ffbd66",
     "hole": "#75d6ff",
     "potay": "#f39fd0",

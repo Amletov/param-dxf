@@ -6,17 +6,6 @@ from openpyxl import Workbook
 
 
 @pytest.fixture
-def local_reference():
-    def resolve(name: str) -> Path:
-        path = Path(__file__).parent / "fixtures" / name
-        if not path.is_file():
-            pytest.skip(f"local CAD or workbook reference not installed: {name}")
-        return path
-
-    return resolve
-
-
-@pytest.fixture
 def akp_workbook(tmp_path: Path) -> Path:
     path = tmp_path / "akp_r.xlsx"
     book = Workbook()
