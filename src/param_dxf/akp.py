@@ -9,11 +9,13 @@ from math import ceil, cos, dist, isfinite, sin, tau
 from ezdxf.math import bulge_to_arc
 
 from param_dxf.geometry import Point, point_in_polygon
+from param_dxf.types_registry import AKP_FACE_HEIGHT
 
 # Offsets of the right-hand pattern measured from local fold/cut landmarks.
 # Keep the small asymmetries of the CAD master rather than silently squaring it.
 _RELIEF = 36.0
 _FLANGE = 25.0
+_CAP_FLANGE = 27.0
 _TOP_SHEAR = -0.015644
 _TOP_TAB_SHIFT = 0.0298805
 _NOTCH_TIP_X = 40.118958
@@ -41,6 +43,7 @@ class AkpPattern:
     marking_origin: Point
     arcs: tuple[tuple[int, float], ...]  # start vertex index and signed bulge
     marking_direction: Point = (0.0, 1.0)
+    marking_attachment: int = 1  # MTEXT: top-left
 
     @property
     def cut_vertices(self) -> tuple[tuple[float, float, float], ...]:
@@ -62,6 +65,7 @@ class AkpPattern:
             marking_origin=place(self.marking_origin),
             arcs=self.arcs,
             marking_direction=self.marking_direction,
+            marking_attachment=self.marking_attachment,
         )
 
 
@@ -160,12 +164,20 @@ def _validate_dimensions(dims: dict[str, float]) -> None:
 
 
 def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
-    """A/B/F control the three longitudinal spans; neither side has a window cut."""
+    """F locates the outer wing corner; F2 locates the inner corner and relief holes."""
     _validate_dimensions(dims)
     a, b, c, d, e, f = (dims[key] for key in ("А", "В", "С", "D", "Е", "F"))
+    f2 = dims.get(AKP_FACE_HEIGHT, f)
+    revised = AKP_FACE_HEIGHT in dims
     step = a - f
+    face_step = a - f2
     wing_bottom = step - b
-    if c <= 2 * _RELIEF or f <= _RELIEF or b <= 190.005 or step <= 0:
+    if (
+        c <= 2 * _RELIEF
+        or min(f, f2) <= _RELIEF
+        or b <= 190.005
+        or min(step, face_step) <= 0
+    ):
         raise ValueError(
             "АКП: dimensions are too small for the fixed reliefs or drill rows"
         )
@@ -177,11 +189,15 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
     left_lip_top = (lt - _RELIEF, a + _FLANGE)
     left_lip_bottom = (-35.999988, 4.428118)
     right_relief_bottom = (c + 35.730716, 4.394996)
-    outer_bottom = (c + d, wing_bottom)
+    # In the revised master the lower cut moved 2 mm while the drill datum
+    # stayed in place. The outer cut endpoint also has a measured lateral offset.
+    wing_hole_datum = wing_bottom - 2 if revised else wing_bottom
+    bottom_cut_offset = (0.002401289 if left else -0.003644278) if revised else 0
+    outer_bottom = (c + d + bottom_cut_offset, wing_bottom)
     # The left master is not an exact mirror: its outer step and drill row
     # have their own edge setbacks before the whole pattern is reflected.
     outer_top = (rt + e + (0.002713 if left else 0), step)
-    step_inside = (rt + _RELIEF, step)
+    step_inside = (rt + _RELIEF, face_step)
     if left:
         relief_end = (-36.015631359, a - 29.567555)
         head_arc = ((-29.517362311, top), (-31.420661, a + 31.404969))
@@ -210,8 +226,8 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
         (rt, a),
         (rt + _RELIEF, top),
         (tab_x + c, top),
-        (tab_x + c, top + _FLANGE),
-        (tab_x, top + _FLANGE),
+        (tab_x + c, top + _CAP_FLANGE),
+        (tab_x, top + _CAP_FLANGE),
         (tab_x, top),
         *head_arc,
         (lt, a),
@@ -227,8 +243,8 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
     outer_row = list(
         _drill_row(
             (
-                outer_bottom[0] - (27.361750 if left else 27.936094),
-                wing_bottom + 102.126655,
+                c + d - (27.361750 if left else 27.936094),
+                wing_hole_datum + 102.126655,
             ),
             (outer_top[0] - 27.589878, step - 87.878160),
             5,
@@ -237,9 +253,13 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
     # The central hole has a small, measured CAD offset from its row pitch.
     mid_x, mid_y = outer_row[2]
     outer_row[2] = (mid_x + (-0.000012 if left else 0.000018), mid_y - 0.009657)
-    left_row = _drill_row(
+    # The left master keeps the intermediate pitch on the face datum;
+    # its uppermost hole follows the short edge with the original setback.
+    face_extension = step - face_step if left else 0
+    lip_end = (left_lip_top[0] - _FLANGE / 2 + 0.000013, left_lip_top[1] - 100)
+    lip_row = _drill_row(
         (left_lip_bottom[0] - _FLANGE / 2 - 0.001546, left_lip_bottom[1] + 100),
-        (left_lip_top[0] - _FLANGE / 2 + 0.000013, left_lip_top[1] - 100),
+        (lip_end[0], lip_end[1] + face_extension),
         6,
     )
     small_holes = (
@@ -251,19 +271,20 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
         (lt - 10.943886, a - 25.049241),
         (lt - 11.147734, a + 24.831673),
         *outer_row,
-        *left_row,
-        (c + 64.467605180, wing_bottom + 6.884241010),
+        *lip_row[:-1],
+        lip_end,
+        (c + 64.467605180, wing_hole_datum + 6.884241010),
         (
             c + d - (64.483468297 if left else 64.519895845),
-            wing_bottom + (20.281098503 if left else 20.276408260),
+            wing_hole_datum + (20.281098503 if left else 20.276408260),
         ),
     )
     large_holes = (
-        (rt + 11.168591267, step + 24.851927666),
-        (rt + 25.056377144, step + 10.950421599),
+        (rt + 11.168591267, face_step + 24.851927666),
+        (rt + 25.056377144, face_step + 10.950421599),
     )
     arcs = ((22, _RELIEF_BULGE), (25, -_RELIEF_BULGE))
-    marking_origin = (c / 2 + 0.603369, a / 2 - 191.859077)
+    marking_origin = (c / 2 + 0.603369, (a + face_extension) / 2 - 191.859077)
     if left:
 
         def reflect(point: Point) -> Point:
@@ -283,6 +304,7 @@ def _build_side_akp(dims: dict[str, float], *, left: bool) -> AkpPattern:
         + tuple(Hole(center, _LARGE_HOLE) for center in large_holes),
         marking_origin=marking_origin,
         arcs=arcs,
+        marking_attachment=7 if left and revised else 1,  # 7 is bottom-left
     )
     _validate_pattern(pattern)
     return pattern
@@ -309,7 +331,7 @@ def build_top_akp(dims: dict[str, float]) -> AkpPattern:
     lower_left = (-tab, -e)
     lower_right = (a + tab, -d + 0.2023878)
     r = _RELIEF
-    cap = f + r + _FLANGE
+    cap = f + r + _CAP_FLANGE
     cap_left = (29.962983269, f + r)
     cap_right = (a - 29.501843786, f + r)
     contour = (

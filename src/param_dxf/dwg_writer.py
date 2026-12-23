@@ -100,7 +100,7 @@ def _draw_akp(space: Modelspace, pattern: AkpPattern, marking: str) -> None:
             "insert": pattern.marking_origin,
             "text_direction": (*pattern.marking_direction, 0),
             "char_height": _MARKING_HEIGHT_MM,
-            "attachment_point": 1,
+            "attachment_point": pattern.marking_attachment,
         },
     )
 

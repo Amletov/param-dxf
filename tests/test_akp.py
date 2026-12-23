@@ -28,6 +28,8 @@ _DIMS = {
     "F": 317.5,
     "ВЫСОТА ОКНА": 1635,
 }
+_RIGHT_DIMS = dict(_DIMS, В=1653, F2=317.5)
+_LEFT_DIMS = dict(_RIGHT_DIMS, А=1992.5, Е=235, F=307.5)
 _TOP_DIMS = {"А": 2009.5, "D": 235, "Е": 230, "F": 317.5}
 
 
@@ -74,6 +76,31 @@ def _top_book(side=None):
     )
     sheet.append(["стояк , этаж"])
     sheet.append([False, "Л2/1,9", "2009.5", "317.5", 230, 235])
+    return book
+
+
+def _revised_book(variant):
+    if variant == "top":
+        book = _top_book("Верхний")
+        book.active["B1"] = "Узел"
+        book.active["D2"] = "право-лево F длина B4: F4-25 ( большее из B4 и F4)"
+        return book
+
+    left = variant == "left"
+    book = _book("левый" if left else "правый")
+    sheet = book.active
+    sheet.insert_cols(1)
+    sheet["B1"] = "Узел"
+    sheet["A2"] = "изготовлено"
+    sheet["I2"] = "H высота окна E6 - 5"
+    sheet["J2"] = "F2 Верх лицо"
+    sheet["A4"] = False
+    sheet["D4"] = 1653
+    sheet["J4"] = "317.5"
+    if left:
+        sheet["C4"] = "1992.5"
+        sheet["G4"] = 235
+        sheet["H4"] = "307.5"
     return book
 
 
@@ -137,6 +164,7 @@ def _check_document(doc, variant="right", *, placed=False):
     assert label.plain_text() == "Л2/1.9"
     assert doc.styles.get(label.dxf.style).dxf.font.lower() == "txt.shx"
     assert label.dxf.char_height == 30
+    assert label.dxf.attachment_point == ref.get("text_attachment", 1)
     direction = (1, 0, 0) if variant == "top" else (0, 1, 0)
     assert tuple(label.dxf.text_direction) == pytest.approx(direction)
     _assert_points([tuple(label.dxf.insert)[:2]], [shift(ref["text"])])
@@ -177,13 +205,24 @@ def test_akp_unsupported_side_has_no_output(side, tmp_path, capsys):
 @pytest.mark.parametrize(
     ("variant", "build", "dims"),
     [
-        ("right", build_right_akp, _DIMS),
-        ("left", build_left_akp, dict(_DIMS, Е=235)),
+        ("right", build_right_akp, _RIGHT_DIMS),
+        ("left", build_left_akp, _LEFT_DIMS),
         ("top", build_top_akp, _TOP_DIMS),
     ],
 )
 def test_akp_writer_geometry_matches_measured_reference(variant, build, dims):
     _check_document(dwg_writer.build_akp_document(build(dims), "Л2/1,9"), variant)
+
+
+def test_revised_side_requires_f2_on_each_pending_row(tmp_path):
+    book = _revised_book("left")
+    book.active["J4"] = None
+    (sheet,) = parse_workbook(_save(book, tmp_path)).sheets
+    assert sheet.error is None
+    assert not sheet.parts
+    (warning,) = sheet.warnings
+    assert warning.row_number == 4
+    assert "missing required dimension(s) ['F2']" in warning.message
 
 
 @pytest.mark.parametrize(
@@ -291,6 +330,20 @@ def test_akp_uses_changed_sizes_and_keeps_edge_setbacks():
         for hole, old in zip(pattern.holes[-2:], base.holes[-2:], strict=True)
     )
     assert build_right_akp(dict(changed, **{"ВЫСОТА ОКНА": 1700})) == pattern
+
+
+@pytest.mark.parametrize(
+    ("build", "dims"), [(build_right_akp, _RIGHT_DIMS), (build_left_akp, _LEFT_DIMS)]
+)
+def test_f2_moves_inner_step_and_relief_holes_independently_of_outer_step(build, dims):
+    base = build(dims)
+    pattern = build(dict(dims, F2=dims["F2"] + 8))
+    assert pattern.contour[12:14] == base.contour[12:14]
+    assert pattern.contour[14][1] == pytest.approx(base.contour[14][1] - 8)
+    assert pattern.grooves == base.grooves
+    for hole, original in zip(pattern.holes[-2:], base.holes[-2:], strict=True):
+        x, y = original.center
+        assert hole.center == pytest.approx((x, y - 8))
 
 
 def test_akp_bad_geometry_skips_row_before_conversion(tmp_path, capsys):
@@ -466,14 +519,7 @@ def test_akp_duplicate_marking_and_dimensions_keep_both_rows(tmp_path, captured_
 def test_akp_real_dwg_round_trip(tmp_path, capsys, variant):
     if not dwg_writer.configure_oda():
         pytest.skip("requires ODA File Converter")
-    book = (
-        _top_book()
-        if variant == "top"
-        else _book("левый" if variant == "left" else "правый")
-    )
-    if variant == "left":
-        book.active["F4"] = 235
-    path = _save(book, tmp_path)
+    path = _save(_revised_book(variant), tmp_path)
     output = tmp_path / "out"
     assert main([str(path), "-o", str(output)]) == 0
     dwg = output / "akp_r.dwg"

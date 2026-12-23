@@ -51,8 +51,10 @@ def normalize_header(value: object) -> str:
 AKP_TYPE = "akp"
 AKP_TOP_TYPE = "akp_top"
 AKP_WINDOW_HEIGHT = "ВЫСОТА ОКНА"
+AKP_FACE_HEIGHT = "F2"
 _AKP_ANNOTATED_HEADER = re.compile(
-    r"^(?:([АВF]) ДЛИНА|([СDЕ]) ШИРИНА|(ВЫСОТА ОКНА))(?=\s|$)"
+    r"^(?:(?:([АВF])|ПРАВО-ЛЕВО (F)) ДЛИНА|([СDЕ]) ШИРИНА"
+    r"|(?:Н )?(ВЫСОТА ОКНА)|(F2) ВЕРХ ЛИЦО)(?=\s|$)"
 )
 
 
@@ -71,11 +73,10 @@ class ProductType:
     required_columns: frozenset[str]
 
 
+_AKP_SIDE_COLUMNS = frozenset({"А", "В", "С", "D", "Е", "F", AKP_WINDOW_HEIGHT})
 PRODUCT_TYPES: tuple[ProductType, ...] = (
-    ProductType(
-        id=AKP_TYPE,
-        required_columns=frozenset({"А", "В", "С", "D", "Е", "F", AKP_WINDOW_HEIGHT}),
-    ),
+    ProductType(id=AKP_TYPE, required_columns=_AKP_SIDE_COLUMNS),
+    ProductType(id=AKP_TYPE, required_columns=_AKP_SIDE_COLUMNS | {AKP_FACE_HEIGHT}),
     ProductType(
         id=AKP_TOP_TYPE,
         required_columns=frozenset({"А", "D", "Е", "F"}),
